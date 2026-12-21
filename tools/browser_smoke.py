@@ -1,7 +1,7 @@
 """Real Chromium UI test. Run against temporary authenticated local backend."""
 import os,sys,tempfile,subprocess,time,socket,json,shutil
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 root=Path(__file__).resolve().parents[1]
 with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
 with tempfile.TemporaryDirectory() as d:
@@ -16,9 +16,9 @@ with tempfile.TemporaryDirectory() as d:
                 try:page.goto(f'http://127.0.0.1:{port}/studio/');break
                 except Exception:time.sleep(.25)
             page.locator('#token').fill(token);page.locator('#connectBtn').click();page.locator('#fixtureBtn').click()
-            page.wait_for_function("document.querySelector('#chapters').children.length===12")
+            expect(page.locator("#chapters > .ch")).to_have_count(12,timeout=30000)
             page.locator('#narration').select_option('flite');page.locator('#webm').check();page.locator('#renderBtn').click()
-            page.wait_for_function("document.querySelector('#downloads').children.length>=6",timeout=180000)
+            expect(page.locator("#downloads button")).to_have_count(6,timeout=180000)
             with page.expect_download() as dl:page.locator('#downloads').get_by_text('MP4',exact=True).click()
             output=Path(d)/'browser-download.mp4';dl.value.save_as(output);assert output.stat().st_size>10000
             jobs=page.request.get(f'http://127.0.0.1:{port}/api/jobs',headers={'Authorization':'Bearer '+token}).json()['jobs'];job=jobs[0];assert job['status']=='complete';assert job['result']['video_codec']=='h264';assert job['result']['narration_provider']=='flite'
