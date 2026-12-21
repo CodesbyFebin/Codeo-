@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CODEO 2.0 — GitHub to Video</title>
+<meta name="description" content="Create verifiable repository showcase videos with CODEO’s storyboard and rendering studio.">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#070812;color:#eef;font-family:Inter,system-ui,Arial}
+header{display:flex;gap:12px;align-items:center;padding:14px 18px;background:#0d0e22;border-bottom:1px solid #262850;flex-wrap:wrap}
+.logo{font-size:30px;font-weight:900;letter-spacing:2px}.logo span{color:#ff3355}
+.tag{color:#9aa3ff;font-size:12px}input,select{background:#151735;color:#fff;border:1px solid #34376e;border-radius:10px;padding:11px}
+button{background:#ff3355;color:#fff;border:0;border-radius:10px;padding:11px 15px;font-weight:800;cursor:pointer}
+button.alt{background:#22245a}button:disabled{opacity:.5}
+main{display:grid;grid-template-columns:250px minmax(0,1fr) 300px;gap:14px;padding:14px}
+@media(max-width:1000px){main{grid-template-columns:1fr}}
+.card{background:#10122b;border:1px solid #262850;border-radius:16px;padding:14px}
+.ch{padding:9px;border-radius:10px;cursor:pointer;font-size:13px}.ch:hover,.ch.on{background:#23255c}
+canvas{width:100%;aspect-ratio:16/9;background:#000;border-radius:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
+.small{font-size:12px;color:#aab;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.log{height:240px;overflow:auto;font-family:monospace;font-size:11px;line-height:1.6;color:#9fe8b1;white-space:pre-wrap}
+textarea{width:100%;height:130px;background:#0a0b1e;color:#cfe;border:1px solid #333;border-radius:10px;padding:10px}
+a.dl{background:#173d2a;color:#b6ffd2;padding:10px 14px;border-radius:10px;text-decoration:none;font-weight:700}
+input[type=range]{width:100%}input,select,button{max-width:100%}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #7df9ff;outline-offset:2px}.card{min-width:0}
+</style></head><body>
+<header>
+<div><div class="logo">CODE<span>O</span></div><div class="tag">REPOSITORY VIDEO STUDIO</div></div>
+<input aria-label="GitHub repository URL" id="url" value="https://github.com/CodesbyFebin/Codeo-" style="flex:1;min-width:260px">
+<select aria-label="Video duration" id="dur"><option value="300">5:00</option><option value="90">90s</option><option value="60">60s</option><option value="30" selected>30s</option></select>
+<button id="scanBtn">Scan repo</button>
+<button id="fixtureBtn" class="alt">Use local fixture</button>
+<div class="row"><input type="url" id="backend" aria-label="Backend URL" placeholder="Backend origin (optional)"><input type="password" id="token" aria-label="API key" placeholder="API key (if required)" autocomplete="off"><button class="alt" id="connectBtn">Connect</button></div>
+</header>
+<main>
+<section class="card"><h3>Storyboard</h3><div id="chapters"></div>
+<h3>Measured evidence</h3><div class="small" id="evidence">Not scanned yet.</div></section>
+<section class="card">
+<div class="row"><label>Renderer <select id="renderEngine"><option value="pan">FFmpeg pan</option><option value="fade">FFmpeg fade</option><option value="blender">Blender + FFmpeg</option></select></label><label>Narration <select id="narration"><option value="none">None</option><option value="flite">Offline English</option><option value="sarvam">Sarvam (configured)</option></select></label><label>Language <select id="lang"><option value="en-IN">English</option><option value="ml-IN">Malayalam</option><option value="hi-IN">Hindi</option><option value="ta-IN">Tamil</option></select></label><label><input type="checkbox" id="ai"> AI narration (configured)</label><label><input type="checkbox" id="webm"> WebM too</label></div><canvas id="cv" width="1280" height="720"></canvas>
+<input type="range" id="seek" min="0" max="30" step="0.1" value="0">
+<div class="row">
+<button id="playBtn" class="alt">Play preview</button>
+<button id="renderBtn">Render complete MP4</button>
+<span id="downloads" class="row" style="margin:0"></span>
+</div>
+<p class="small" id="cap"></p>
+<div class="row"><select id="engine"><option>manim</option><option>remotion</option><option>hyperframes</option></select>
+<button id="codeBtn" class="alt">Export engine code (experimental)</button></div>
+<textarea id="code" placeholder="Generated code from the storyboard. The validated render path is the backend MP4."></textarea>
+</section>
+<aside class="card"><h3>Job history</h3><button id="historyBtn" class="alt">Refresh</button><div id="history" class="small"></div><h3>Pipeline log</h3><div class="log" id="log"></div>
+<h3>Repo scan</h3><div class="small" id="scanout">Backend required: python server/server.py</div></aside>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let SB = null, T = 0, playing = false, last = 0, fixture = false, scanPayload = null;
+function log(m){ $("log").textContent += m + "\n"; $("log").scrollTop = 1e9; }
+const fmt = s => Math.floor(s/60) + ":" + String(Math.floor(s%60)).padStart(2,"0");
+function chapterDur(){ return SB ? SB.duration_seconds / SB.chapters.length : 0; }
+function curIndex(){ return SB ? Math.min(SB.chapters.length-1, Math.floor(T / chapterDur())) : 0; }
+function base(){
+  const raw=$("backend").value.trim(); if(!raw) return "";
+  const u=new URL(raw);if(u.protocol!=="https:" && !(u.protocol==="http:" && ["localhost","127.0.0.1"].includes(u.hostname))) throw Error("Backend must use HTTPS (or local HTTP)");
+  if(u.username||u.password||u.pathname!=="/"||u.search||u.hash) throw Error("Enter only the backend origin"); return u.origin;
+}
+function headers(){ const key=$("token").value;return key?{Authorization:"Bearer "+key}:{}; }
+async function request(path,method="GET",payload){
+  let r=await fetch(base()+path,{method,headers:{...headers(),...(payload?{"Content-Type":"application/json"}:{})},...(payload?{body:JSON.stringify(payload)}:{})});
+  if(!r.ok){const data=await r.json().catch(()=>({}));throw Error(data.error||("HTTP "+r.status));}return r;
+}
+async function api(path,payload){return (await request(path,"POST",payload)).json();}
+async function health(){try{const h=await(await request("/api/health")).json();log("[health] "+h.version+" SQLite · auth="+h.auth_required+" · Blender="+h.blender_installed+" · Sarvam="+h.sarvam_configured+" · AI="+h.llm_configured);$("renderEngine").querySelector('[value=blender]').disabled=!h.blender_installed;$("narration").querySelector('[value=sarvam]').disabled=!h.sarvam_configured;$("ai").disabled=!h.llm_configured;await history();}catch(e){log("[connection] "+e.message);}}
+async function download(path,kind){try{let r=await request(path);let blob=await r.blob();let a=document.createElement("a"),url=URL.createObjectURL(blob);a.href=url;a.download="codeo."+({receipt:"json",json:"json"}[kind]||kind);a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){log("[download] "+e.message);}}
+function showDownloads(job,container){container.replaceChildren();for(const [kind,path] of Object.entries(job.downloads||{})){let b=document.createElement("button");b.textContent=kind.toUpperCase();b.className="alt";b.onclick=()=>download(path,kind);container.append(b);}}
+async function history(){try{const data=await (await request("/api/jobs")).json();let root=$("history");root.replaceChildren();for(const j of data.jobs){let item=document.createElement("div");item.style.margin="8px 0";let t=document.createElement("p");t.textContent=j.repo+" · "+j.duration_seconds+"s · "+j.status;item.append(t);if(j.status==="complete"){let links=document.createElement("div");links.className="row";showDownloads(j,links);item.append(links);}if(["complete","failed"].includes(j.status)){let del=document.createElement("button");del.className="alt";del.textContent="Delete";del.onclick=async()=>{if(confirm("Delete this render and its files?")){await request("/api/jobs/"+j.id,"DELETE");history();}};item.append(del);}root.append(item);}}catch(e){log("[history] "+e.message);}}
+async function scan(useFixture){
+  fixture = !!useFixture; SB=null; scanPayload=null; playing=false;
+  log("[scan] " + (fixture ? "local fixture" : $("url").value));
+  try{
+    scanPayload=fixture?{fixture:true,duration:+$("dur").value}:{url:$("url").value.trim(),duration:+$("dur").value};
+    SB=await api("/api/scan",scanPayload);
+  }catch(e){ log("[error] " + e.message); $("scanout").textContent = e.message; return; }
+  T = 0; $("seek").max = SB.duration_seconds;
+  const box = $("chapters"); box.replaceChildren();
+  SB.chapters.forEach((c,i) => {
+    const div = document.createElement("div"); div.className = "ch"; div.id = "ch"+i;
+    const head = document.createElement("b");
+    head.textContent = fmt(i*chapterDur()) + " " + c.kicker;
+    div.append(head, document.createElement("br"), document.createTextNode(c.title));
+    div.onclick = () => { T = i*chapterDur(); draw(); };
+    box.append(div);
+  });
+  const ev = SB.evidence;
+  $("evidence").textContent = ev.present + "/" + ev.total + " fields present\n" +
+    Object.entries(ev.checks).map(([k,v]) => (v?"✓ ":"✗ ") + k).join("\n") + "\n" + ev.note;
+  const r = SB.repo;
+  $("scanout").textContent = [r.full, r.description, "source: " + r.source,
+    "files: " + r.file_count, "languages: " + JSON.stringify(r.languages),
+    "entrypoints: " + (r.entrypoints||[]).join(", ")].join("\n");
+  log("[storyboard] 12 chapters, " + SB.duration_seconds + "s, evidence " + ev.present + "/" + ev.total);
+  draw();
+}
+function wrap(x,text,a,b,max,lh){
+  const words = String(text).split(" "); let line="", y=b;
+  for(const wd of words){
+    if(x.measureText(line+wd).width > max && line){ x.fillText(line,a,y); y+=lh; line=""; }
+    line += wd + " ";
+  }
+  x.fillText(line,a,y);
+}
+function draw(){
+  const x = $("cv").getContext("2d"), W=1280, H=720;
+  const g = x.createLinearGradient(0,0,W,H);
+  g.addColorStop(0,"#0b0d2b"); g.addColorStop(.6,"#17104a"); g.addColorStop(1,"#3b0a2e");
+  x.fillStyle=g; x.fillRect(0,0,W,H);
+  if(!SB){ x.fillStyle="#fff"; x.font="900 54px Arial";
+    x.fillText("Scan a repo to build the storyboard",70,340); return; }
+  const i = curIndex(), c = SB.chapters[i];
+  x.fillStyle="#ff3355"; x.font="900 26px Arial";
+  x.fillText("CODEO  " + c.kicker + "  " + fmt(T) + " / " + fmt(SB.duration_seconds),56,64);
+  x.fillStyle="#fff"; x.font="900 " + (c.title.length>28?52:68) + "px Arial";
+  wrap(x,c.title,56,160,1050,74);
+  x.font="30px Arial"; x.fillStyle="#cdd4ff"; wrap(x,c.body,56,360,1020,42);
+  x.fillStyle="rgba(0,0,0,.65)"; x.beginPath(); x.roundRect(56,620,1168,58,12); x.fill();
+  x.fillStyle="#fff"; x.font="24px Arial";
+  x.fillText((SB.repo.full + " · chapter " + (i+1) + "/12").slice(0,96),76,657);
+  x.fillStyle="#333"; x.fillRect(0,712,W,8);
+  x.fillStyle="#ff3355"; x.fillRect(0,712,W*T/SB.duration_seconds,8);
+  $("seek").value = T;
+  $("cap").textContent = c.kicker + " — " + c.title + ". " + c.body;
+  document.querySelectorAll(".ch").forEach(e=>e.classList.remove("on"));
+  const el = $("ch"+i); if(el) el.classList.add("on");
+}
+function loop(ts){
+  if(playing && SB){ T += (ts-last)/1000;
+    if(T >= SB.duration_seconds){ T=0; playing=false; $("playBtn").textContent="Play preview"; }
+    draw(); }
+  last = ts; requestAnimationFrame(loop);
+}
+async function render(){
+  if(!SB){ await scan(fixture); if(!SB) return; }
+  $("renderBtn").disabled = true; $("downloads").replaceChildren();
+  try{
+    let job=await api("/api/render",{...scanPayload,engine:$("renderEngine").value,narration:$("narration").value,language:$("lang").value,ai:$("ai").checked,webm:$("webm").checked});
+    log("[render] job " + job.id + " " + job.status);
+    while(job.status === "queued" || job.status === "rendering"){
+      await new Promise(r=>setTimeout(r,1500));
+      job = await (await request("/api/jobs/"+job.id)).json();
+      log("[render] " + job.status);
+    }
+    if(job.status !== "complete") throw new Error(job.error || "render failed");
+    log("[verify] " + job.result.duration_seconds.toFixed(3) + "s sha256 " + job.result.sha256);
+    showDownloads(job,$("downloads")); await history();
+  }catch(e){ log("[error] " + e.message); }
+  $("renderBtn").disabled = false;
+}
+function exportCode(){
+  if(!SB){ log("[code] scan first"); return; }
+  const e = $("engine").value, d = chapterDur().toFixed(2);
+  if(e === "manim"){
+    $("code").value = "from manim import *\n\nclass Codeo(Scene):\n    def construct(self):\n" +
+      SB.chapters.map(c => "        self.play(Write(Text(" + JSON.stringify(c.title) +
+        ")))\n        self.wait(" + d + ")\n        self.clear()").join("\n");
+  }else if(e === "remotion"){
+    $("code").value = "import {AbsoluteFill, Sequence} from 'remotion';\n" +
+      "const chapters = " + JSON.stringify(SB.chapters,null,2) + ";\n" +
+      "export const Codeo = () => (<AbsoluteFill>{chapters.map((c,i)=>(\n" +
+      "  <Sequence key={i} from={Math.round(i*" + d + "*30)} durationInFrames={Math.round(" + d + "*30)}>\n" +
+      "    <AbsoluteFill><h1>{c.title}</h1><p>{c.body}</p></AbsoluteFill></Sequence>))}</AbsoluteFill>);";
+  }else{
+    $("code").value = "<!doctype html><canvas id=c width=1920 height=1080></canvas><script>\n" +
+      "const chapters=" + JSON.stringify(SB.chapters).replace(/</g,"\\u003c") + ";\n" +
+      "function renderAt(t){const c=chapters[Math.min(11,Math.floor(t/" + d + "))];" +
+      "const x=document.getElementById('c').getContext('2d');x.fillStyle='#0b0d2b';" +
+      "x.fillRect(0,0,1920,1080);x.fillStyle='#fff';x.font='900 90px Arial';" +
+      "x.fillText(c.title,90,240);}\n<\/script>";
+  }
+  log("[code] " + e + " exported (experimental, not the validated render path)");
+}
+$("scanBtn").onclick = () => scan(false);
+$("fixtureBtn").onclick = () => scan(true);
+$("renderBtn").onclick = render;
+$("codeBtn").onclick = exportCode;
+$("playBtn").onclick = () => { playing=!playing; $("playBtn").textContent = playing?"Pause":"Play preview"; };
+$("seek").oninput = e => { T = +e.target.value; draw(); };
+$("connectBtn").onclick=health;$("historyBtn").onclick=history;
+$("dur").onchange=()=>{SB=null;scanPayload=null;playing=false;$("chapters").replaceChildren();draw()};
+draw();requestAnimationFrame(loop);health();
+</script></body></html>

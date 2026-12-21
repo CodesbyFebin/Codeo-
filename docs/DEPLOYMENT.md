@@ -1,0 +1,15 @@
+# Deployment — recommended Hostinger VPS
+
+1. Provision a dedicated VPS deployment directory and HTTPS hostname; do not overwrite unrelated applications. KVM 4 is a starting point, not a capacity guarantee. Docker Compose runs one API/worker with a persistent named volume and a loopback port. Set unique API keys in a private `.env`. Run `docker compose up -d --build`; verify `curl -f http://127.0.0.1:8765/api/health`.
+2. Configure an HTTPS reverse proxy to `127.0.0.1:8765` (for example Caddy: hostname block with `reverse_proxy 127.0.0.1:8765`). Enforce request body/time limits, connection/rate limits and access logs without authorization headers. Only 80/443 should be public. Keep the app bound to localhost or a private network. Monitor disk, CPU, FFmpeg timeouts and failures; backup the data volume (database + artifacts) with the service stopped. Do not run multiple workers on the same database.
+3. Optionally set `CODEO_FRONTEND_ORIGIN=https://codesbyfebin.github.io` and configure GitHub Pages source as Actions. Merge/review PR, then manually run the Pages workflow on main. In studio Connect, enter the HTTPS backend origin and your key. The static Pages host does not run Python/FFmpeg. Do not embed API tokens in the Pages source.
+4. For Sarvam set `SARVAM_API_KEY` and `SARVAM_SPEAKER` in the server environment. The adapter POSTs to `https://api.sarvam.ai/text-to-speech`, with `bulbul:v3`, `language_code`, `speaker`, and text, then decodes base64 audio. See official guide https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/bulbul-v3-best-practices. Configure `CODEO_LLM_URL` as the full trusted chat completions endpoint, `CODEO_LLM_MODEL` and optional `CODEO_LLM_KEY`. Provider calls can incur cost. Do not enable until reviewed and tested.
+5. Run smoke tests and live provider acceptance checks, including browser UI and actual HTTPS download. Review CORS, cert, rendered audio, captions and codec on the target browser. This has not been hosted or run through a live Docker build here.
+
+## Remaining production limits
+
+- Operator API keys, not GitHub OAuth, registration, SSO or expiring sessions. Protect API key distribution and rotation; keys must remain secret.
+- SQLite one process only, retry interrupted renders once, no distributed queue or automatic artifact retention. Quotas and connection-level abuse controls need monitoring and proxy enforcement. Do not run for arbitrary untrusted public users.
+- Blender is a trusted still-scene 3D background adapter, not 3D animated content synthesis. Manim/Remotion/HyperFrames code export remains experimental; Three.js/GSAP not connected to validated render pipeline. No full autonomous multi-agent runtime.
+- Sarvam / external LLM integrations written against provider interfaces but not live-tested without secrets. Browser test needs installed Chromium. Docker and Pages/Hostinger deployment remain unverified until hosted.
+- Archive references numerous third-party projects/assets. Review actual provenance before redistribution or including assets in a public repository; the public branch contains only reviewed runtime source, docs and tests.
